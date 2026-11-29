@@ -75,10 +75,11 @@ td.n,th.n{text-align:right}
 </div></div>
 
 <div class="band"><div class="wrap">
-  <div class="seg" id="seg" role="group" aria-label="Which odds to chart"><button type="button" data-view="chop" aria-pressed="true">Chop odds</button><button type="button" data-view="top" aria-pressed="false">Top score (immunity)</button></div>
+  <div class="seg" id="seg" role="group" aria-label="Which odds to chart"><button type="button" data-view="chop" aria-pressed="true">Chop odds</button><button type="button" data-view="top" aria-pressed="false">Top score (immunity)</button><button type="button" data-view="imm" aria-pressed="false">Immunity used</button></div>
   <p class="lede" id="lede">Working out the odds…</p>
   <p class="note" id="note-chop">Chance of being chopped this week, every five minutes of live football. Points are placed at the plays that earned them (ESPN play-by-play, totals from Sleeper); starters still to play count at their projection. Immune teams can't be chopped.</p>
   <p class="note" id="note-top" hidden>Chance of posting the week's top score, which earns an immunity (and FAAB) before the chop, every five minutes of live football. Immune teams can earn another one. Same points and projections as the chop odds.</p>
+  <p class="note" id="note-imm" hidden>Chance each team spends an immunity this week: it lands in the chop spots and the immunity saves it, or every team still alive is immune and all of them lose one. An immunity that runs out unused isn't counted. Same points and projections as the chop odds.</p>
   <div class="fig" id="fig"></div>
 </div></div>
 
@@ -96,8 +97,8 @@ const POLL_MS = 60000, STEP_MIN = 5, N_SIM = 2000;
 const COLORS = ['#1240e0', '#e6261f', '#00a05a', '#ffb400', '#8a3ffc', '#00a3c4', '#e0559a', '#6b4e16', '#5b6170'];
 const $ = (id) => document.getElementById(id);
 let W = null, timeline = [], latest = null, timer = null, view = 'chop';
-const sel = { chop: null, top: null };
-const val = (p, r) => (view === 'top' ? p.top : p.odds)[r];
+const sel = { chop: null, top: null, imm: null };
+const val = (p, r) => (view === 'top' ? p.top : view === 'imm' ? p.imm : p.odds)[r];
 const final = {};                                  // espn event id -> summary, kept once a game is final
 
 // ---------- helpers ----------
@@ -109,7 +110,7 @@ function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let
 
 // ---------- the league's rules, one week ----------
 function chopOdds(ids, mu, sd, imm0, Z) {
-  const cnt = Object.fromEntries(ids.map((r) => [r, 0])), tops = Object.fromEntries(ids.map((r) => [r, 0])), n = Z.length, k = ids.length, R = W.rules, w = W.week;
+  const cnt = Object.fromEntries(ids.map((r) => [r, 0])), tops = Object.fromEntries(ids.map((r) => [r, 0])), used = Object.fromEntries(ids.map((r) => [r, 0])), n = Z.length, k = ids.length, R = W.rules, w = W.week;
   const s = new Array(k), order = ids.map((_, i) => i);
   for (let d = 0; d < n; d++) {
     const z = Z[d];
@@ -119,11 +120,13 @@ function chopOdds(ids, mu, sd, imm0, Z) {
     if (w <= R.last_immunity_week) { im[top]++; tops[ids[top]]++; }
     order.sort((a, b) => s[a] - s[b]);
     if (w === R.last_week) { cnt[ids[order[0]]]++; continue; }
-    if (im.every((x) => x > 0)) for (let i = 0; i < k; i++) im[i]--;
+    const lost = new Array(k).fill(false);           // an immunity spent this week: saved from the chop, or the all-immune rule
+    if (im.every((x) => x > 0)) for (let i = 0; i < k; i++) { im[i]--; lost[i] = true; }
     let out = 0;
-    for (const i of order) { if (out === R.n_elim) break; if (im[i] > 0) im[i]--; else { cnt[ids[i]]++; out++; } }
+    for (const i of order) { if (out === R.n_elim) break; if (im[i] > 0) { im[i]--; lost[i] = true; } else { cnt[ids[i]]++; out++; } }
+    for (let i = 0; i < k; i++) if (lost[i]) used[ids[i]]++;
   }
-  return { chop: Object.fromEntries(ids.map((r) => [r, 100 * cnt[r] / n])), top: Object.fromEntries(ids.map((r) => [r, 100 * tops[r] / n])) };
+  return { chop: Object.fromEntries(ids.map((r) => [r, 100 * cnt[r] / n])), top: Object.fromEntries(ids.map((r) => [r, 100 * tops[r] / n])), imm: Object.fromEntries(ids.map((r) => [r, 100 * used[r] / n])) };
 }
 
 // ---------- play-by-play: points per play for the league's starters ----------
@@ -242,7 +245,7 @@ function compute(L) {
   };
   const pts = [];
   const first = iv.length ? iv[0][0] : L.now;
-  const push = (t) => { const s = state(t), o = chopOdds(ids, s.mu, s.sd, imm0, Z); pts.push({ t, h: hours(t), odds: o.chop, top: o.top, exp: Object.fromEntries(ids.map((r, i) => [r, s.mu[i]])) }); };
+  const push = (t) => { const s = state(t), o = chopOdds(ids, s.mu, s.sd, imm0, Z); pts.push({ t, h: hours(t), odds: o.chop, top: o.top, imm: o.imm, exp: Object.fromEntries(ids.map((r, i) => [r, s.mu[i]])) }); };
   push(first - 60e3);
   for (const [a, b] of iv) for (let t = a; t <= Math.min(b, L.now); t += STEP_MIN * 60e3) push(t);
   if (L.now > first && (!pts.length || pts[pts.length - 1].t < L.now)) push(Math.min(L.now, iv[iv.length - 1][1]));
@@ -251,7 +254,7 @@ function compute(L) {
 
 // ---------- drawing ----------
 const color = (r) => { const all = Object.keys(W.teams).sort((a, b) => W.teams[a].name.localeCompare(W.teams[b].name)); return COLORS[all.indexOf(r) % COLORS.length]; };
-const shown = () => { const ids = Object.keys(W.teams), S = sel[view]; const s = S ? ids.filter((r) => S.has(r)) : (view === 'top' ? ids : ids.filter((r) => !W.teams[r].imm.length)); return s.length ? s : ids; };
+const shown = () => { const ids = Object.keys(W.teams), S = sel[view]; const s = S ? ids.filter((r) => S.has(r)) : (view === 'top' ? ids : view === 'imm' ? ids.filter((r) => W.teams[r].imm.length) : ids.filter((r) => !W.teams[r].imm.length)); return s.length ? s : ids; };
 // y-axis top: the highest value among the lines shown, rounded up to a round 10% (at least 10%, at most 100%)
 const niceMax = (v) => Math.min(100, Math.max(10, Math.ceil((v * 1.06 + 0.5) / 10) * 10));
 function drawChart() {
@@ -259,7 +262,7 @@ function drawChart() {
   const Wd = el.clientWidth, H = el.clientHeight, m = { t: 22, r: Wd < 520 ? 14 : 150, b: 40, l: 44 };
   const last = timeline[timeline.length - 1];
   const x = d3.scaleLinear().domain([0, Math.max(last.h * 1.02, 1)]).range([m.l, Wd - m.r]), y = d3.scaleLinear().domain([0, niceMax(d3.max(shown(), (r) => d3.max(timeline, (p) => val(p, r))) || 0)]).range([H - m.b, m.t]);
-  const svg = d3.select(el).append('svg').attr('role', 'img').attr('aria-label', (view === 'top' ? 'Chance of the top score' : 'Chop odds') + ' for each team over hours of live football');
+  const svg = d3.select(el).append('svg').attr('role', 'img').attr('aria-label', (view === 'top' ? 'Chance of the top score' : view === 'imm' ? 'Chance of using an immunity' : 'Chop odds') + ' for each team over hours of live football');
   svg.append('g').attr('transform', `translate(0,${H - m.b})`).call(d3.axisBottom(x).ticks(Wd < 520 ? 4 : 8).tickFormat((v) => v + 'h').tickSizeOuter(0)).call((g) => g.selectAll('line,path').attr('stroke', 'var(--line)'));
   svg.append('g').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(5).tickFormat((v) => v + '%').tickSize(-(Wd - m.l - m.r))).call((g) => { g.selectAll('line').attr('stroke', 'var(--line)'); g.select('.domain').remove(); });
   svg.append('text').attr('x', (m.l + Wd - m.r) / 2).attr('y', H - 6).attr('text-anchor', 'middle').text('Hours of live football');
@@ -292,7 +295,7 @@ function drawRows() {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'row'; b.setAttribute('aria-pressed', on.has(r) ? 'true' : 'false');
     const v = last ? val(last, r) : 0, sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = color(r);
     const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = W.teams[r].name;
-    const small = document.createElement('small'); small.textContent = (W.teams[r].imm.length && view === 'chop') ? 'immune' : (last ? Math.round(last.exp[r]) + ' pts exp.' : ''); nm.append(small);
+    const small = document.createElement('small'); const ni = W.teams[r].imm.length; small.textContent = view === 'imm' ? (ni ? ni + (ni > 1 ? ' immunities' : ' immunity') : 'none held') : (ni && view === 'chop') ? 'immune' : (last ? Math.round(last.exp[r]) + ' pts exp.' : ''); nm.append(small);
     const bar = document.createElement('span'); bar.className = 'bar'; const i = document.createElement('i'); i.style.width = v + '%'; i.style.background = color(r); bar.append(i);
     const pct = document.createElement('span'); pct.className = 'pct'; pct.textContent = v.toFixed(1) + '%';
     b.append(sw, nm, bar, pct);
@@ -314,7 +317,12 @@ function drawGames() {
 }
 function drawText() {
   const last = timeline[timeline.length - 1]; if (!last) return;
-  if (view === 'top') {
+  if (view === 'imm') {
+    const held = Object.keys(W.teams).filter((r) => W.teams[r].imm.length).sort((a, b) => last.imm[b] - last.imm[a]);
+    const me = W.teams[W.me] && W.teams[W.me].imm.length ? String(W.me) : null;
+    $('lede').textContent = !held.length ? 'Nobody holds an immunity this week.'
+      : held.slice(0, 3).map((r) => `${W.teams[r].name} ${last.imm[r].toFixed(0)}%`).join(', ') + ' to burn an immunity this week.' + (me && !held.slice(0, 3).includes(me) ? ` ${W.teams[me].name}: ${last.imm[me].toFixed(0)}%.` : '');
+  } else if (view === 'top') {
     const rk = Object.keys(W.teams).sort((a, b) => last.top[b] - last.top[a]);
     $('lede').textContent = `${W.teams[rk[0]].name} ${last.top[rk[0]].toFixed(0)}% to post the top score and earn an immunity; ${W.teams[rk[1]].name} ${last.top[rk[1]].toFixed(0)}%.` + (W.teams[W.me] && rk[0] !== String(W.me) ? ` ${W.teams[W.me].name}: ${last.top[W.me].toFixed(0)}%.` : '');
   } else {
@@ -345,14 +353,14 @@ async function tick() {
   timer = setTimeout(tick, POLL_MS);
 }
 async function start() {
-  for (const v of ['chop', 'top']) { try { const s = JSON.parse(localStorage.getItem('chopwatch-sel-' + v) || 'null'); if (Array.isArray(s)) sel[v] = new Set(s.map(String)); } catch (e) { /* storage blocked */ } }
+  for (const v of ['chop', 'top', 'imm']) { try { const s = JSON.parse(localStorage.getItem('chopwatch-sel-' + v) || 'null'); if (Array.isArray(s)) sel[v] = new Set(s.map(String)); } catch (e) { /* storage blocked */ } }
   try { W = window.CHOP_WEEK || await getJSON('week.json'); } catch (e) { $('sub').textContent = "Couldn't load week.json (run export_live.py)."; $('lede').textContent = ''; return; }
   $('now').addEventListener('click', tick);
   if (W.week > W.rules.last_immunity_week) $('seg').hidden = true;
   for (const b of $('seg').querySelectorAll('button')) b.addEventListener('click', () => {
     view = b.dataset.view;
     for (const x of $('seg').querySelectorAll('button')) x.setAttribute('aria-pressed', String(x === b));
-    $('note-chop').hidden = view !== 'chop'; $('note-top').hidden = view !== 'top';
+    $('note-chop').hidden = view !== 'chop'; $('note-top').hidden = view !== 'top'; $('note-imm').hidden = view !== 'imm';
     if (timeline.length) { drawText(); drawChart(); drawRows(); }
   });
   const ro = new ResizeObserver(() => drawChart()); ro.observe($('fig'));
